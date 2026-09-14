@@ -1,111 +1,122 @@
 const vscode = require('vscode');
+const { computeFoldingRanges } = require('./folding-engine');
 
-// --- Funções Auxiliares (Helpers) ---
+const LANGUAGE_IDS = ['r', 'rmd', 'rmarkdown', 'quarto'];
 
-function isCommentLine(text) {
-  return /^\s*#/.test(text);
+function toVscodeKind(kind) {
+  return kind === 'comment'
+    ? vscode.FoldingRangeKind.Comment
+    : vscode.FoldingRangeKind.Region;
 }
 
-function isRoxygenLine(text) {
-  return /^\s*#'/.test(text);
+async function configureAdjustedAir(context) {
+  if (process.platform !== 'win32' || process.arch !== 'x64') {
+    void vscode.window.showErrorMessage(
+      'The bundled adjusted Air binary currently supports Windows x64 only.',
+    );
+    return;
+  }
+
+  const executable = vscode.Uri.joinPath(
+    context.extensionUri,
+    'air-adjusted',
+    'bin',
+    'windows-x64',
+    'air-adjusted.exe',
+  );
+  const installedExecutable = vscode.Uri.joinPath(
+    context.globalStorageUri,
+    'air-adjusted.exe',
+  );
+
+  try {
+    await vscode.workspace.fs.stat(executable);
+    await vscode.workspace.fs.createDirectory(context.globalStorageUri);
+    await vscode.workspace.fs.copy(executable, installedExecutable, { overwrite: true });
+    const air = vscode.workspace.getConfiguration('air');
+    await air.update('executableStrategy', 'path', vscode.ConfigurationTarget.Global);
+    await air.update(
+      'executablePath',
+      installedExecutable.fsPath,
+      vscode.ConfigurationTarget.Global,
+    );
+    void vscode.window.showInformationMessage(
+      'Adjusted Air configured. Run “Air: Restart Server” or reload the window.',
+    );
+  } catch (error) {
+    void vscode.window.showErrorMessage(`Could not configure adjusted Air: ${error.message}`);
+  }
 }
 
-function isSectionHyphenLine(text) {
-  // Ex: "# nome da seção ----" (4 ou mais hífens)
-  return /^\s*#.*-{4,}\s*$/.test(text);
+async function initializeAdjustedAirWorkspace() {
+  const folders = vscode.workspace.workspaceFolders;
+  if (!folders?.length) {
+    void vscode.window.showErrorMessage('Open a workspace folder before creating air.toml.');
+    return;
+  }
+
+  const target = vscode.Uri.joinPath(folders[0].uri, 'air.toml');
+  try {
+    await vscode.workspace.fs.stat(target);
+    void vscode.window.showWarningMessage('air.toml already exists; it was not overwritten.');
+    return;
+  } catch (error) {
+    if (error.code !== 'FileNotFound') {
+      void vscode.window.showErrorMessage(`Could not inspect air.toml: ${error.message}`);
+      return;
+    }
+  }
+
+  const preset = [
+    '[format]',
+    'line-width = 120',
+    'persistent-line-breaks = false',
+    'table = ["c"]',
+    '',
+  ].join('\n');
+
+  await vscode.workspace.fs.writeFile(target, Buffer.from(preset, 'utf8'));
+  const document = await vscode.workspace.openTextDocument(target);
+  await vscode.window.showTextDocument(document);
 }
 
-function isHashRulerLine(text) {
-  // Ex: "#####..." (5 ou mais hashtags)
-  return /^\s*#{5,}.*$/.test(text);
-}
-
-
-exports.activate = function(context) {
-  console.log('[rstudio-folding] Ativado com lógica hierárquica.');
-
+function activate(context) {
   const provider = {
-    provideFoldingRanges(document, context, token) {
-      try {
-        const ranges = [];
-        const stack = []; // Pilha para controle de chaves { }
-        const lineCount = document.lineCount;
-
-        // Variável de estado para controlar a seção de código ativa
-        let activeSectionStart = -1;
-
-        for (let i = 0; i < lineCount; i++) {
-          const lineText = document.lineAt(i).text;
-
-          // --- REGRA 1: SEPARADORES DE SEÇÃO (Hierarquia Máxima) ---
-          // Esta regra define as dobras (folds) mais amplas.
-          if (isSectionHyphenLine(lineText) || isHashRulerLine(lineText)) {
-            // Se já existe uma seção aberta, nós a fechamos na linha anterior a esta.
-            if (activeSectionStart !== -1 && activeSectionStart < i - 1) {
-              ranges.push(new vscode.FoldingRange(activeSectionStart, i - 1, vscode.FoldingRangeKind.Region));
-            }
-            // A linha atual se torna o início da NOVA seção.
-            activeSectionStart = i;
-          }
-
-          // --- REGRA 2: BLOCOS AUTO-CONTIDOS (Roxygen) ---
-          // Esta regra é independente e dobra apenas o bloco de Roxygen.
-          if (isRoxygenLine(lineText)) {
-            let start = i;
-            let end = i;
-            // Avança enquanto a próxima linha também for Roxygen
-            while (end + 1 < lineCount && isRoxygenLine(document.lineAt(end + 1).text)) {
-              end++;
-            }
-            if (end > start) {
-              ranges.push(new vscode.FoldingRange(start, end, vscode.FoldingRangeKind.Comment));
-              i = end; // Pula as linhas já processadas
-              continue; // Continua para a próxima iteração
-            }
-          }
-          
-          // --- REGRA 3: FOLDING POR CHAVES { } ---
-          // Esta regra funciona dentro das seções maiores.
-          // Ignora linhas que são inteiramente comentários para contar as chaves.
-          if (!isCommentLine(lineText)) {
-            const opens = (lineText.match(/{/g) || []).length;
-            const closes = (lineText.match(/}/g) || []).length;
-
-            for (let k = 0; k < opens; k++) {
-              stack.push(i);
-            }
-
-            for (let k = 0; k < closes; k++) {
-              const start = stack.pop();
-              if (start !== undefined && start < i) {
-                ranges.push(new vscode.FoldingRange(start, i, vscode.FoldingRangeKind.Region));
-              }
-            }
-          }
-        }
-
-        // --- FINALIZAÇÃO ---
-        // Se, ao final do arquivo, ainda houver uma seção ativa,
-        // fecha ela na última linha do documento.
-        if (activeSectionStart !== -1 && activeSectionStart < lineCount - 1) {
-          ranges.push(new vscode.FoldingRange(activeSectionStart, lineCount - 1, vscode.FoldingRangeKind.Region));
-        }
-
-        return ranges;
-      } catch (err) {
-        console.error('[rstudio-folding] Erro ao prover folding ranges', err);
+    provideFoldingRanges(document, _context, token) {
+      if (token.isCancellationRequested) {
         return [];
       }
-    }
+
+      try {
+        const lines = Array.from(
+          { length: document.lineCount },
+          (_, index) => document.lineAt(index).text,
+        );
+
+        return computeFoldingRanges(lines, document.languageId).map(
+          ({ start, end, kind }) =>
+            new vscode.FoldingRange(start, end, toVscodeKind(kind)),
+        );
+      } catch (error) {
+        console.error('[rstudio-folding] Failed to provide folding ranges.', error);
+        return [];
+      }
+    },
   };
 
-  // Registra o provedor para todas as linguagens relevantes do ecossistema R
-  const languages = ['r', 'rmd', 'rmarkdown', 'quarto'];
-  for (const lang of languages) {
-    context.subscriptions.push(vscode.languages.registerFoldingRangeProvider({ language: lang }, provider));
-  }
-};
+  const selector = LANGUAGE_IDS.map((language) => ({ language }));
+  context.subscriptions.push(
+    vscode.languages.registerFoldingRangeProvider(selector, provider),
+    vscode.commands.registerCommand('rstudioFolding.configureAdjustedAir', () =>
+      configureAdjustedAir(context),
+    ),
+    vscode.commands.registerCommand(
+      'rstudioFolding.initializeAdjustedAirWorkspace',
+      initializeAdjustedAirWorkspace,
+    ),
+  );
+}
 
-exports.deactivate = function() {
-  console.log('[rstudio-folding] Desativado.');
-};
+function deactivate() {}
+
+module.exports = { activate, deactivate };

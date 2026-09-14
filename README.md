@@ -1,59 +1,93 @@
-# RStudio Folding for VS Code & Positron IDE
+# RStudio Folding Rules + Adjusted Air
 
-This simple, lightweight extension replicates the exact code folding rules from RStudio inside Visual Studio Code and Positron IDE.
+An extension for Visual Studio Code and Positron that provides RStudio-style
+folding for R, R Markdown, and Quarto, plus an optional adjusted Air formatter
+for compact `c()` vectors.
 
-It provides a more familiar and efficient folding experience for R, R Markdown, and Quarto users who prefer RStudio's hierarchical folding logic.
+## Folding
 
-## Features
+The folding provider supports:
 
-This extension correctly implements the following RStudio-style folding rules:
+- hierarchical R sections such as `# Section ----` and `## Subsection ====`;
+- all RStudio trailing delimiters: `----`, `====`, and `####`;
+- braced regions, while ignoring braces in strings and comments;
+- contiguous Roxygen blocks;
+- YAML, headings, and fenced chunks in R Markdown and Quarto;
+- R folding inside R code chunks without interpreting Markdown as R.
 
--   **Hierarchical Section Folding**: Creates top-level foldable regions for section headers (e.g., `# Section Name ----`) and hash rulers (`#####...`). A section fold contains all code until the next section header.
--   **Code Block / Brace Folding**: Folds code inside curly braces `{}`, such as function definitions, loops, and `if/else` blocks.
--   **Roxygen Comment Folding**: Folds multi-line `#'` Roxygen comment blocks.
+Select this extension as the folding provider in your settings:
+
+```jsonc
+"[r]": {
+  "editor.defaultFoldingRangeProvider": "vinneres.rstudio-folding"
+},
+"[quarto]": {
+  "editor.defaultFoldingRangeProvider": "vinneres.rstudio-folding"
+}
+```
+
+## Adjusted Air
+
+The extension includes an optional Windows x64 build of Air 0.11.0. When
+`c()` is listed under Air's `table` setting, this build packs as many vector
+elements as fit on each line instead of placing one element on every line.
+
+```r
+x <- c("one", "two", "three", "four", "five")
+```
+
+Longer vectors are wrapped greedily with multiple elements per line.
+
+After installing the extension, run the following commands from the Command
+Palette:
+
+1. `RStudio Folding: Configure Bundled Adjusted Air`
+2. `RStudio Folding: Initialize Adjusted Air in Workspace`
+3. `Air: Restart Server`
+
+The initialization command creates an `air.toml` with:
+
+```toml
+[format]
+line-width = 120
+persistent-line-breaks = false
+table = ["c"]
+```
+
+It never overwrites an existing `air.toml`. The adjusted formatter currently
+requires the official Air extension and supports Windows x64. Folding remains
+available on every supported platform. A project-level `air.toml` takes
+precedence over the user-level configuration, so existing project files must
+also include `table = ["c"]` to enable compact vectors.
+
+Implementation, source provenance, rebuilding instructions, and the upstream
+license are documented in [`air-adjusted/README.md`](./air-adjusted/README.md).
 
 ## Installation
 
-This extension is not on the marketplace and must be installed locally. The process is the same for both **VS Code** and **Positron IDE**.
+Install the generated `.vsix` with `Extensions: Install from VSIX...`, or copy
+the extension directory into the VS Code/Positron extensions directory and
+reload the editor.
 
-1.  **Download the Code**
-    Download or clone this repository to your local machine. You should have a folder containing `extension.js` and `package.json`.
+Typical extension directories:
 
-2.  **Find Your Extensions Folder**
-    Navigate to the extensions directory on your computer:
-    -   **Windows:** `%USERPROFILE%\.vscode\extensions`
-    -   **macOS:** `~/.vscode/extensions`
-    -   **Linux:** `~/.vscode/extensions`
+- VS Code on Windows: `%USERPROFILE%\.vscode\extensions`
+- Positron on Windows: `%USERPROFILE%\.positron\extensions`
+- VS Code on Linux/macOS: `~/.vscode/extensions`
+- Positron on Linux/macOS: `~/.positron/extensions`
 
-**You may need to change `.vscode` to `.positron` for it to work properly**
+## Development
 
-3.  **Copy the Extension Folder**
-    Copy the entire extension folder (e.g., `rstudio-folding-main`) into the extensions directory you found in the previous step.
+```powershell
+npm.cmd test
+npm.cmd run check
+```
 
-4.  **Reload the Editor**
-    Close and reopen VS Code or Positron IDE, or open the Command Palette (`Ctrl+Shift+P`) and run the **`Developer: Reload Window`** command.
-
-## Activation
-
-To ensure this extension's rules are used instead of the default ones, you must add the following configuration to your `settings.json` file.
-
-1.  Open your settings file:
-    -   Go to **File > Preferences > Settings**.
-    -   Click the "Open Settings (JSON)" icon in the top-right corner.
-
-2.  Add the following snippet to your `settings.json`. If you already have an `"[r]"` section, just add the `"editor.defaultFoldingRangeProvider"` line inside it.
-
-    ```json
-    "[r]": {
-      // This line forces the editor to use this extension's folding rules for R files.
-      "editor.defaultFoldingRangeProvider": "vinneres.rstudio-folding"
-    }
-    ```
-
-## Usage
-
-Once installed and configured, simply open any R (`.R`), R Markdown (`.Rmd`), or Quarto (`.qmd`) file. The folding icons in the editor's gutter will now follow RStudio's behavior.
+The folding engine is a pure JavaScript module, so its tests do not require an
+Extension Development Host. The adjusted Air tests execute the bundled binary
+and verify both expected output and idempotence.
 
 ## License
 
-[MIT](./LICENSE)
+The extension is licensed under MIT. The adjusted Air binary is derived from
+Air, also licensed under MIT; its upstream license is retained separately.

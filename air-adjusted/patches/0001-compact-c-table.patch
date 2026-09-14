@@ -1,0 +1,170 @@
+diff --git a/crates/air_r_formatter/src/call_arguments_table.rs b/crates/air_r_formatter/src/call_arguments_table.rs
+index 3d6affa..b72e9be 100644
+--- a/crates/air_r_formatter/src/call_arguments_table.rs
++++ b/crates/air_r_formatter/src/call_arguments_table.rs
+@@ -1,12 +1,12 @@
+ use crate::r::auxiliary::call_arguments::FormatRCallArguments;
+ use crate::{prelude::*, r::auxiliary::argument::fmt_argument_fields};
+ use air_r_syntax::{
+-    AnyRExpression, AnyRValue, RArgument, RArgumentList, RCallArguments, RDoubleValue,
+-    RIntegerValue, RLanguage, RSyntaxToken, RUnaryExpression,
++    AnyRExpression, AnyRSelector, AnyRValue, RArgument, RArgumentList, RCall, RCallArguments,
++    RDoubleValue, RIntegerValue, RLanguage, RSyntaxToken, RUnaryExpression,
+ };
+ 
+-use biome_formatter::{FormatElement, RemoveSoftLinesBuffer, format_args, write};
+-use biome_rowan::{AstSeparatedElement, AstSeparatedList};
++use biome_formatter::{FormatElement, FormatOptions, RemoveSoftLinesBuffer, format_args, write};
++use biome_rowan::{AstSeparatedElement, AstSeparatedList, SyntaxResult};
+ 
+ const DOT_WIDTH: usize = 1;
+ 
+@@ -48,6 +48,99 @@ struct ColumnInfo {
+ }
+ 
+ impl FormatRCallArguments {
++    pub(crate) fn fmt_compact_c(
++        &self,
++        node: &RCallArguments,
++        f: &mut RFormatter,
++    ) -> FormatResult<Option<()>> {
++        if !is_c_call(node)? {
++            return Ok(None);
++        }
++
++        let table = match build_table(&node.items(), f)? {
++            Some(table) if table.remaining.is_empty() => table,
++            _ => return Ok(None),
++        };
++
++        let args: Vec<ArgData> = table.rows.into_iter().flatten().collect();
++        if args.is_empty()
++            || args
++                .iter()
++                .any(|arg| f.comments().has_comments(arg.node.syntax()))
++        {
++            return Ok(None);
++        }
++
++        // Leave a small allowance for indentation and the `c(` prefix. The
++        // printer does not expose its current column, so this conservative
++        // budget keeps nested vectors within the configured line width in the
++        // common case while still producing compact output.
++        let target_width = usize::from(f.options().line_width().value())
++            .saturating_sub(8)
++            .max(20);
++        let mut break_before = vec![false; args.len()];
++        let mut current_width = 0usize;
++
++        for (index, arg) in args.iter().enumerate() {
++            let separator_width = usize::from(arg.separator.is_some());
++            let following_space = usize::from(index + 1 < args.len());
++            let width = arg.kind.width() + separator_width + following_space;
++
++            if current_width > 0 && current_width + width > target_width {
++                break_before[index] = true;
++                current_width = width;
++            } else {
++                current_width += width;
++            }
++        }
++
++        let multiline = break_before.iter().any(|value| *value);
++        let formatted = format_with(|f| {
++            for (index, arg) in args.iter().enumerate() {
++                match &arg.kind {
++                    ArgKind::Other { text } => {
++                        f.comments().mark_suppression_checked(arg.node.syntax());
++                        if !text.is_empty() {
++                            write!(f, [dynamic_text(text, 0.into())])?;
++                        }
++                    }
++                    ArgKind::Numeric { .. } => write!(f, [arg.node.format()])?,
++                }
++
++                if let Some(separator) = &arg.separator {
++                    write!(f, [separator.format()])?;
++                }
++
++                if index + 1 < args.len() {
++                    if break_before[index + 1] {
++                        write!(f, [hard_line_break()])?;
++                    } else {
++                        write!(f, [space()])?;
++                    }
++                }
++            }
++            Ok(())
++        });
++
++        let l_token = node.l_paren_token()?;
++        let r_token = node.r_paren_token()?;
++        if multiline {
++            write!(
++                f,
++                [group(&format_args![
++                    l_token.format(),
++                    soft_block_indent(&formatted),
++                    r_token.format(),
++                ])
++                .should_expand(true)]
++            )?;
++        } else {
++            write!(f, [l_token.format(), formatted, r_token.format()])?;
++        }
++
++        Ok(Some(()))
++    }
++
+     pub(crate) fn fmt_table(
+         &self,
+         node: &RCallArguments,
+@@ -190,6 +283,27 @@ impl FormatRCallArguments {
+     }
+ }
+ 
++fn is_c_call(node: &RCallArguments) -> SyntaxResult<bool> {
++    let Some(call) = node.parent::<RCall>() else {
++        return Ok(false);
++    };
++
++    let name = match call.function()? {
++        AnyRExpression::RIdentifier(identifier) => {
++            identifier.name_token()?.text_trimmed().to_owned()
++        }
++        AnyRExpression::RNamespaceExpression(namespace) => match namespace.right()? {
++            AnyRSelector::RIdentifier(identifier) => {
++                identifier.name_token()?.text_trimmed().to_owned()
++            }
++            _ => return Ok(false),
++        },
++        _ => return Ok(false),
++    };
++
++    Ok(name == "c")
++}
++
+ fn build_table(args: &RArgumentList, f: &mut RFormatter) -> FormatResult<Option<TableInfo>> {
+     // Take a snapshot of the formatter buffer to restore it on exit. We're
+     // eagerly formatting table cells in the buffer and need to undo that work.
+diff --git a/crates/air_r_formatter/src/r/auxiliary/call_arguments.rs b/crates/air_r_formatter/src/r/auxiliary/call_arguments.rs
+index 7f14362..e0d459f 100644
+--- a/crates/air_r_formatter/src/r/auxiliary/call_arguments.rs
++++ b/crates/air_r_formatter/src/r/auxiliary/call_arguments.rs
+@@ -49,6 +49,16 @@ impl FormatRCallArguments {
+ impl FormatNodeRule<RCallArguments> for FormatRCallArguments {
+     fn fmt_fields(&self, node: &RCallArguments, f: &mut RFormatter) -> FormatResult<()> {
+         if self.table {
++            // `c()` is commonly used for long vectors rather than rectangular
++            // data. In adjusted Air, table mode gives it a compact fill layout:
++            // as many arguments as possible are placed on each line without
++            // adding alignment padding.
++            let snapshot = f.state_snapshot();
++            if let Some(()) = self.fmt_compact_c(node, f)? {
++                return Ok(());
++            }
++            f.restore_state_snapshot(snapshot);
++
+             // Special table formatting
+             let snapshot = f.state_snapshot();
+             if let Some(()) = self.fmt_table(node, f)? {

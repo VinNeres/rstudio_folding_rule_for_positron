@@ -1,19 +1,57 @@
 {
   "name": "rstudio-folding",
   "displayName": "RStudio Folding Rules",
-  "description": "Reproduces RStudio-style code folding for R scripts.",
-  "version": "1.0.0",
+  "description": "RStudio-style hierarchical folding for R, R Markdown, and Quarto.",
+  "version": "1.1.0",
   "publisher": "vinneres",
-  "engines": { "vscode": "^1.90.0" },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VinNeres/rstudio_folding_rule_for_positron.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Programming Languages"],
+  "keywords": ["r", "rstudio", "folding", "quarto", "rmarkdown"],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:r"],
+  "activationEvents": [
+    "onLanguage:r",
+    "onLanguage:rmd",
+    "onLanguage:rmarkdown",
+    "onLanguage:quarto"
+  ],
   "contributes": {
     "languages": [
       {
         "id": "r",
         "extensions": [".r", ".R"],
-        "aliases": ["R"]
+        "aliases": ["R", "r"]
+      }
+    ],
+    "commands": [
+      {
+        "command": "rstudioFolding.configureAdjustedAir",
+        "title": "Configure Bundled Adjusted Air",
+        "category": "RStudio Folding"
+      },
+      {
+        "command": "rstudioFolding.initializeAdjustedAirWorkspace",
+        "title": "Initialize Adjusted Air in Workspace",
+        "category": "RStudio Folding"
       }
     ]
-  }
+  },
+  "scripts": {
+    "check": "node --check extension.js && node --check folding-engine.js",
+    "test": "node --test --test-isolation=none"
+  },
+  "files": [
+    "extension.js",
+    "folding-engine.js",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "air-adjusted"
+  ]
 }

@@ -1,0 +1,4 @@
+[format]
+line-width = 120
+persistent-line-breaks = false
+table = ["c"]
